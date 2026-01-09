@@ -1,0 +1,174 @@
+####Transcript-Level Alternative Splicing Analysis####
+
+#------------------------------------------------#
+#Dataset details
+#------------------------------------------------#
+
+GSE259357: https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=gse259357  
+          
+GSM8114727	   SRR28119113         KRAS pancreatic organoids, replicate 1, RNA-seq                           
+GSM8114728	   SRR28119112         KRAS pancreatic organoids, replicate 2, RNA-seq
+GSM8114729	   SRR28119111         KRAS pancreatic organoids overexpressing SPIB, replicate 1, RNA-seq
+GSM8114730	   SRR2811911          KRAS pancreatic organoids overexpressing SPIB, replicate 2, RNA-seq
+
+#------------------------------------------------#
+#Create and activate a new Conda environment
+#------------------------------------------------#
+# Create a fresh conda environment for SUPPA2
+conda create -n suppa2_env python=3.8 -y
+ 
+# Activate our new environment
+conda activate suppa2_env
+ 
+# Download SUPPA2 from the official repository
+git clone https://github.com/comprna/SUPPA.git
+
+# Install Salmon and trim-galore for adapter trimming
+conda install -c bioconda salmon trim-galore
+ 
+salmon --version
+
+#------------------------------------------------#
+#Setting Up Your Reference Data
+#------------------------------------------------#
+
+#For human data: http://refgenomes.databio.org/v3/assets/splash/2230c535660fb4774114bfa966a62f823fdb6d21acf138d4/salmon_partial_sa_index?tag=default
+#For mouse data: http://refgenomes.databio.org/v3/assets/splash/0f10d83b1050c08dd53189986f60970b92a315aa7a16a6f1/salmon_partial_sa_index?tag=default
+
+#Download all the files under "Asset directory contents" and put it in "mm10-genome-index" folder
+
+
+#------------------------------------------------#
+#Step 1: Quality Control and Trimming
+#------------------------------------------------#
+trim_galore --fastqc \
+    --paired \
+    --cores 8 \
+    ~/RNAseq/raw/SRR28119110_R1_001.fastq.gz \
+    ~/RNAseq/raw/SRR28119110_R2_001.fastq.gz \
+    -o ~/RNAseq/isoform_analysis/trimmed/SRR28119110
+
+#------------------------------------------------#
+#Step 2: Quantifying Isoforms with Salmon
+#------------------------------------------------#
+# Run Salmon quantification
+salmon quant -i ~/RNAseq/mm10-genome-index/ \
+    -l A \
+    -1 ~/RNAseq/trimmed/SRR28119110/SRR28119110_R1_001_val_1.fq.gz \
+    -2 ~/RNAseq/trimmed/SRR28119110/SRR28119110_R2_001_val_2.fq.gz \
+    --validateMappings \
+    -p 8 \
+    -o ~/RNAseq/isoform_quantification/SRR28119110
+	
+#The output includes a crucial file called quant.sf. 
+
+#This contains your isoform expression data in two key metrics:
+#*TPM (Transcripts Per Million): Perfect for comparing between samples
+#*Read counts: Essential for differential expression analysis
+
+#------------------------------------------------------
+#Step 3: Creating the Foundation – Generating IOE Files
+#------------------------------------------------------
+
+# Generate comprehensive IOE files for all splicing types
+python ~/SUPPA/suppa.py generateEvents \
+    -i ~/Genome_Index/GTF/GRCm38/gencode.vM25.annotation.gtf \
+    -o IOE \
+    -f ioe \
+    -e SE SS MX RI FL     #-e SE,SS,MX,RI,FL
+ 
+# This command creates both GTF and IOE files for:
+# - Skipped exons (SE)
+# - Alternative splice sites (A5/A3)
+# - Mutually exclusive exons (MX)
+# - Retained introns (RI)
+# - Alternative first/last exons (AF/AL)
+
+#| SUPPA Code | Meaning                                      |
+#| ---------- | -------------------------------------------- |
+#| **SE**     | Skipped Exon                                 |
+#| **SS**     | Alternative splice sites (**A5 + A3**)       |
+#| **MX**     | Mutually Exclusive Exons                     |
+#| **RI**     | Retained Introns                             |
+#| **FL**     | Alternative First + Last Exons (**AF + AL**) |
+
+#------------------------------------------------------
+#Step 4: Quantifying Splicing Events – PSI Calculation
+#------------------------------------------------------
+# Calculate PSI values for A3 events in both conditions
+python ~/SUPPA/suppa.py psiPerEvent \
+    -i IOE_A3_strict.ioe \
+    -e KRAS_SPIB_tmp.tsv \
+    -o PSI_KRAS_SPIB_A3
+ 
+python ~/SUPPA/suppa.py psiPerEvent \
+    -i IOE_A3_strict.ioe \
+    -e KRAS_tmp.tsv \
+    -o PSI_KRAS_A3
+ 
+# Similar commands are used for other splicing events (A5, AF, AL, MX, RI, SE)
+
+#Percent spliced-in (PSI) values were calculated at the event level using SUPPA (psiPerEvent), based on transcript-level TPM estimates. 
+#PSI was computed separately for each condition using strict IOE event definitions for alternative splice sites (A3/A5), exon skipping, mutually exclusive exons, intron retention, and alternative first/last exons.
+
+###What the script does:
+#python ~/SUPPA/suppa.py psiPerEvent
+     #Calls the SUPPA Python script.
+	 #Invokes the psiPerEvent function, which:
+	    #Computes PSI values for each splicing event
+		#Uses transcript-level expression to estimate isoform inclusion vs exclusion
+
+#-i IOE_A3_strict.ioe \
+   #-i → input splicing event definition file
+   #IOE_A3_strict.ioe contains:
+      #All A3 events extracted from the GTF
+	  #Mappings between:
+	     #Event ID
+		 #Included transcripts
+		 #Excluded transcripts
+  #Why “strict” matters
+    #Ensures events have unambiguous transcript structures
+    #Reduces noisy or undefined PSI values
+    #Improves biological interpretability
+	
+# -e KRAS_SPIB_tmp.tsv \
+    #-e → expression file
+	#This file contains transcript-level TPM values
+	#Rows = transcript IDs
+	#Columns = samples (replicates)
+	#SUPPA uses this to:
+	    #Sum TPMs of included isoforms
+		#Sum TPMs of excluded isoforms
+		#Compute PSI
+
+#-o PSI_KRAS_SPIB_A3
+   #-o → output file prefix
+   #SUPPA automatically creates:
+	​  #PSI_KRAS_SPIB_A3.psi
+​
+#---------------------------------------------------------------
+#Step 5: Identifying Significant Changes – Differential Analysis
+#---------------------------------------------------------------
+# Perform differential splicing analysis for A3 events
+python ~/SUPPA/suppa.py diffSplice \
+    -m empirical \                                #Use empirical statistical model (replicate-based, robust)
+    -i IOE_A3_strict.ioe \                        #Input IOE file defining strict A3 splicing events
+    -p PSI_KRAS_SPIB_A3.psi PSI_KRAS_A3.psi \     #PSI files for condition 1 (KRAS+SPIB) and condition 2 (KRAS)
+    -e KRAS_SPIB_tmp.tsv KRAS_tmp.tsv \           #Corresponding transcript-level TPM expression files
+    -gc -c \                                      #Apply gene-level correction for multiple testing #Combine biological replicates within each condition
+    -o diffSplice_A3                              #Output prefix for ΔPSI and significance result
+ 
+# Similar commands are used for other splicing events (A5, AF, AL, MX, RI, SE)
+#The differential splicing analysis produces a dpsi file, containing PSI differences and p-values, and a psivec file, which includes the PSI values for each sample for each splicing event.
+
+##Output file contents
+| Column   | Meaning                    |
+| -------- | -------------------------- |
+| event_id | Splicing event identifier  |
+| gene_id  | Gene associated with event |
+| dPSI     | ΔPSI between conditions    |
+| p_value  | Statistical significance   |
+| q_value  | FDR-corrected p-value      |
+
+
+
